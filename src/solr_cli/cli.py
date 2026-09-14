@@ -8,6 +8,7 @@ Exit codes: 0 success · 1 general/runtime · 2 usage · 3 network/timeout.
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
@@ -755,7 +756,7 @@ def collections(
 @app.command("schema")
 def schema(
     collection: str = typer.Argument(..., help="Collection/core whose schema to fetch."),
-    fmt: str = typer.Option("json", "--format", "-F", help="Output format: json | xml."),
+    fmt: str = typer.Option("csv", "--format", "-F", help="Output format: csv (default, headers) | json | xml."),
     grep: Optional[str] = typer.Option(None, "--grep", "-g", help="Case-insensitive substring or /regex/ filter on field names."),
     profile_name: Optional[str] = typer.Option(None, "--profile", "-p", envvar="SOLR_PROFILE", help="Profile to use."),
     timeout: Optional[float] = typer.Option(None, "--timeout", help="Per-request timeout in seconds."),
@@ -769,27 +770,29 @@ def schema(
     concrete <field> elements are returned: no dynamicField, fieldType,
     copyField, or anything else.
 
-    Output shape (json): an array of field objects, e.g.
-      [{"name": "id", "type": "string", "indexed": "true", "stored": "true"}, ...]
+    Default output is CSV with a header row. Columns are the union of the
+    fields' attributes (name, type first, then the rest in first-seen order);
+    a field lacking an attribute gets an empty cell. -F json for jq; -F xml
+    for schema-file style <field .../> lines.
 
     Examples:
-      # All fields of the orders collection as JSON
+      # All fields of the orders collection (CSV with headers)
       solr-cli schema orders --profile prd
+
+      # As JSON for jq
+      solr-cli schema orders -F json --profile prd | jq '.[] | {name, type}'
 
       # As raw <field .../> XML lines (schema-file style)
       solr-cli schema orders -F xml --profile prd
 
       # Find the right field name before writing a query
       solr-cli schema orders --grep track_id --profile prd
-
-      # Pipe into jq for just names+types
-      solr-cli schema orders --profile prd | jq '.[] | {name, type}'
     """
     profile = _resolve(profile_name)
     coll = _collection(profile, collection)
     fmt_l = fmt.lower()
-    if fmt_l not in {"json", "xml"}:
-        _fail(f"--format must be 'json' or 'xml' (got {fmt!r})", EXIT_USAGE)
+    if fmt_l not in {"csv", "json", "xml"}:
+        _fail(f"--format must be 'csv', 'json', or 'xml' (got {fmt!r})", EXIT_USAGE)
 
     def do(client: SolrClient) -> None:
         xml_text = client.get_text(
@@ -813,8 +816,20 @@ def schema(
             for f in fields:
                 print(f"  {ops.field_to_xml(f)}")
             print("</schema>")
-        else:
+        elif fmt_l == "json":
             _echo_json(fields)
+        else:
+            # CSV: header row = union of attributes, name/type first
+            keys: list[str] = []
+            for f in fields:
+                for k in f:
+                    if k not in keys:
+                        keys.append(k)
+            ordered = [k for k in ("name", "type") if k in keys] + [k for k in keys if k not in ("name", "type")]
+            w = csv.writer(sys.stdout)
+            w.writerow(ordered)
+            for f in fields:
+                w.writerow([f.get(k, "") for k in ordered])
 
     _run(lambda: do(SolrClient(profile)))
 

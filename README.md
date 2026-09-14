@@ -39,7 +39,7 @@ solr-cli profile create prod \
 # 2. List collections on that server
 solr-cli collections --profile prod
 
-# 3. Discover schema fields (fetched live from the server, <field> elements only)
+# 3. Discover schema fields (live from the server; CSV+headers default, -F json|xml too)
 solr-cli schema orders --profile prod
 solr-cli schema orders --grep track_id --profile prod
 

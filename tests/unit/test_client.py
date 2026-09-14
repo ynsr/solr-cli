@@ -1,5 +1,7 @@
 """Unit tests for the HTTP client (mock transport, no network)."""
 
+import os
+
 import httpx
 import pytest
 
@@ -103,3 +105,42 @@ def test_error_body_preserved():
     with pytest.raises(SolrHTTPError) as exc:
         c.request("POST", "/solr/orders/select", json_body={"query": "borken"})
     assert "bad query" in (exc.value.body or "")
+
+
+# -- proxy env normalization (socks:// → socks5://) --------------------------
+
+
+def test_normalize_proxy_env_rewrites_socks_scheme(monkeypatch):
+    from solr_cli import client as client_mod
+
+    for var in ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"):
+        monkeypatch.setenv(var, "socks://127.0.0.1:10808")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:10808")
+    client_mod._normalize_proxy_env()
+    assert os.environ["ALL_PROXY"] == "socks5://127.0.0.1:10808"
+    assert os.environ["all_proxy"] == "socks5://127.0.0.1:10808"
+    assert os.environ["HTTP_PROXY"] == "socks5://127.0.0.1:10808"
+    assert os.environ["HTTPS_PROXY"] == "http://127.0.0.1:10808"  # untouched
+
+
+def test_normalize_proxy_env_leaves_other_schemes(monkeypatch):
+    from solr_cli import client as client_mod
+
+    monkeypatch.setenv("ALL_PROXY", "socks5://127.0.0.1:10808")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:10808")
+    client_mod._normalize_proxy_env()
+    assert os.environ["ALL_PROXY"] == "socks5://127.0.0.1:10808"
+    assert os.environ["HTTP_PROXY"] == "http://127.0.0.1:10808"
+
+
+def test_client_build_accepts_socks_proxy_env(monkeypatch):
+    """End-to-end: ALL_PROXY=socks://... must not raise 'Unknown scheme' on build."""
+    monkeypatch.setenv("ALL_PROXY", "socks://127.0.0.1:10808")
+    monkeypatch.setenv("all_proxy", "socks://127.0.0.1:10808")
+    c = SolrClient(_profile())
+    try:
+        built = c._build_client()  # would raise ValueError without normalization
+        assert os.environ["ALL_PROXY"] == "socks5://127.0.0.1:10808"
+        assert built is not None
+    finally:
+        c.close()

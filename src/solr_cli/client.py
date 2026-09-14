@@ -39,6 +39,21 @@ class SolrHTTPError(ClientError):
 
 _RETRYABLE_STATUS = {429, 502, 503, 504}
 
+_PROXY_ENV_VARS = ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy")
+
+
+def _normalize_proxy_env() -> None:
+    """Rewrite bare ``socks://`` proxy URLs to ``socks5://`` in this process.
+
+    curl (and v2ray/clash shell snippets) treat ``socks://`` as SOCKS5, but
+    httpx raises ``ValueError: Unknown scheme for proxy URL`` on it. Rewriting
+    in-place before each client build keeps trust_env semantics otherwise.
+    """
+    for var in _PROXY_ENV_VARS:
+        val = os.environ.get(var)
+        if val and val.lower().startswith("socks://"):
+            os.environ[var] = "socks5://" + val[len("socks://"):]
+
 
 class SolrClient:
     """Synchronous httpx wrapper with retries and stderr logging."""
@@ -52,6 +67,7 @@ class SolrClient:
     # -- transport ---------------------------------------------------------
 
     def _build_client(self) -> httpx.Client:
+        _normalize_proxy_env()
         headers: dict[str, str] = {
             "User-Agent": "solr-cli/0.1 (+https://github.com/ynsr/solr-cli)",
             "Accept": "application/json",

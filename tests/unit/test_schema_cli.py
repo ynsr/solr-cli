@@ -1,5 +1,6 @@
 """Tests for the schema command: live fetch, <field>-only extraction, formats."""
 
+import csv
 import json
 
 import pytest
@@ -30,7 +31,7 @@ def mock_get_text(self, path, params=None, **kwargs):
     return SCHEMA_XML
 
 
-def test_schema_fetches_live_schema_and_lists_fields(fake_client, make_profile, monkeypatch):
+def test_schema_default_output_is_csv(fake_client, make_profile, monkeypatch):
     make_profile("t", default_collection="orders")
     monkeypatch.setattr(FakeSolrClient, "get_text", mock_get_text)
     result = invoke(["schema", "orders", "-p", "t"])
@@ -38,8 +39,22 @@ def test_schema_fetches_live_schema_and_lists_fields(fake_client, make_profile, 
     req = last(fake_client).requests[0]
     assert req["path"] == "/solr/orders/admin/file"
     assert req["params"]["file"] == "managed-schema"
-    fields = json.loads(result.stdout)
+    rows = list(csv.reader(result.stdout.splitlines()))
+    assert rows[0] == ["name", "type", "required", "indexed", "stored", "uninvertible"]
     # only concrete <field> elements — no fieldType/dynamicField/copyField
+    assert [r[0] for r in rows[1:]] == ["id", "channel_manager_numeric_track_id"]
+    track = rows[2]
+    assert track[1] == "string" and track[5] == "false"
+    # id has no uninvertible attr → empty cell
+    assert rows[1][5] == ""
+
+
+def test_schema_json_format(fake_client, make_profile, monkeypatch):
+    make_profile("t", default_collection="orders")
+    monkeypatch.setattr(FakeSolrClient, "get_text", mock_get_text)
+    result = invoke(["schema", "orders", "-F", "json", "-p", "t"])
+    assert result.exit_code == 0, result.output
+    fields = json.loads(result.stdout)
     assert [f["name"] for f in fields] == ["id", "channel_manager_numeric_track_id"]
     assert fields[1]["uninvertible"] == "false"
 
@@ -60,8 +75,8 @@ def test_schema_grep_filters_names(fake_client, make_profile, monkeypatch):
     monkeypatch.setattr(FakeSolrClient, "get_text", mock_get_text)
     result = invoke(["schema", "orders", "-g", "track", "-p", "t"])
     assert result.exit_code == 0, result.output
-    fields = json.loads(result.stdout)
-    assert [f["name"] for f in fields] == ["channel_manager_numeric_track_id"]
+    rows = list(csv.reader(result.stdout.splitlines()))
+    assert [r[0] for r in rows[1:]] == ["channel_manager_numeric_track_id"]
 
 
 def test_schema_grep_regex_form(fake_client, make_profile, monkeypatch):
@@ -69,8 +84,8 @@ def test_schema_grep_regex_form(fake_client, make_profile, monkeypatch):
     monkeypatch.setattr(FakeSolrClient, "get_text", mock_get_text)
     result = invoke(["schema", "orders", "-g", "/^id$/", "-p", "t"])
     assert result.exit_code == 0, result.output
-    fields = json.loads(result.stdout)
-    assert [f["name"] for f in fields] == ["id"]
+    rows = list(csv.reader(result.stdout.splitlines()))
+    assert [r[0] for r in rows[1:]] == ["id"]
 
 
 def test_schema_bad_format_is_usage_error(make_profile, isolated_config):
