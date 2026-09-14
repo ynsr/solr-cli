@@ -73,6 +73,7 @@ class SolrClient:
             verify=self._verify,
             timeout=self._timeout,
             follow_redirects=True,
+            trust_env=True,  # honor HTTP(S)_PROXY / ALL_PROXY / NO_PROXY env
         )
 
     def _get_client(self) -> httpx.Client:
