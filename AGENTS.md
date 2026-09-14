@@ -1,0 +1,39 @@
+# AGENTS.md
+
+Commands, architecture, and module map for AI agents working on solr-cli.
+
+## Build / test / run
+
+```bash
+uv sync                     # create .venv with deps (or: python3.12 -m venv .venv && .venv/bin/pip install -e .)
+uv run pytest               # full test suite
+uv run pytest tests/unit -q # unit only
+uv run pytest --cov=solr_cli --cov-report=term  # coverage (target ≥75% on core logic)
+uv run ruff check src tests # lint (if configured)
+solr-cli --help             # installed via: pipx install . (dev: pipx install --editable .)
+```
+
+All tests pass offline — HTTP is mocked with httpx.MockTransport. Never write tests that hit a real Solr server.
+
+## Architecture (end-to-end)
+
+1. `cli.py` — Typer app; parses args, resolves active profile via `config.resolve_profile()`, dispatches to ops, prints JSON to stdout / logs to stderr.
+2. `config.py` — profile store: `~/.config/solr-cli/profiles/*.json` (0600). Resolution order: env vars > `--profile` flag > `default` profile. Raises `ProfileError` with actionable messages.
+3. `client.py` — httpx.Client wrapper: injects auth (cookie/basic), `donotintercept` header when profile flags it, retry with exponential backoff on 5xx/timeouts/connect errors, request+response logging to stderr when verbose.
+4. `ops.py` — business operations shared by CLI and tests: build select JSON payload, build delete XML, build atomic-update payload, parse Solr response, error mapping.
+5. `cli.py` subcommand wiring: `profile` (create/set/list/show/remove/use), `select`, `doc`, `facet`, `update`, `delete-by-query`, `raw`, `collections`.
+
+## Responsibility → module map
+
+- Profile CRUD + resolution → `src/solr_cli/config.py`
+- HTTP session, auth injection, retries → `src/solr_cli/client.py`
+- Payload builders + response parsing → `src/solr_cli/ops.py`
+- Typer commands, output formatting (table/JSON) → `src/solr_cli/cli.py`
+- Tests → `tests/unit/` (no network)
+
+## Conventions
+
+- stdout carries ONLY command output (JSON or table); every log/progress line goes to stderr — `--json` pipes into `jq` must never break.
+- Destructive ops (delete-by-query, update) require `--yes` non-interactively; `--dry-run` prints the exact request that would be sent. A missing `--yes` exits with the usage code (2), not 1.
+- Exit codes: 0 success · 1 general/runtime error · 2 usage error (incl. refusing destructive op without `--yes`) · 3 network/timeout.
+- No credentials in code or tests; profile files hold them locally under the user's config dir only.
