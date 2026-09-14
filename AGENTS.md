@@ -20,8 +20,9 @@ All tests pass offline — HTTP is mocked with httpx.MockTransport. Never write 
 1. `cli.py` — Typer app; parses args, resolves active profile via `config.resolve_profile()`, dispatches to ops, prints JSON to stdout / logs to stderr.
 2. `config.py` — profile store: `~/.config/solr-cli/profiles/*.json` (0600). Resolution order: env vars > `--profile` flag > `default` profile. Raises `ProfileError` with actionable messages.
 3. `client.py` — httpx.Client wrapper: injects auth (cookie/basic), `donotintercept` header when profile flags it, retry with exponential backoff on 5xx/timeouts/connect errors, request+response logging to stderr when verbose.
-4. `ops.py` — business operations shared by CLI and tests: build select JSON payload, build delete XML, build atomic-update payload, parse Solr response, error mapping.
-5. `cli.py` subcommand wiring: `profile` (create/set/list/show/remove/use), `select`, `doc`, `facet`, `update`, `delete-by-query`, `raw`, `collections`.
+4. `ops.py` — business operations shared by CLI and tests: build select JSON payload, build delete XML, build atomic-update payload, parse schema XML (`<field>`-only extraction), parse Solr response, error mapping.
+5. `cli.py` subcommand wiring: `profile` (create/set/list/show/remove/use), `select`, `doc`, `facet`, `update`, `delete-by-query`, `raw`, `collections`, `schema` (live `managed-schema` fetch via `/solr/<coll>/admin/file`, `<field>` elements only, CSV/JSON/XML out).
+6. `client.py` proxy handling — `_normalize_proxy_env()` rewrites bare `socks://` proxy URLs to `socks5://` in ALL_PROXY/HTTP(S)_PROXY (upper+lower) before each client build; httpx rejects `socks://` with "Unknown scheme", curl treats it as SOCKS5.
 
 ## Responsibility → module map
 
