@@ -47,6 +47,9 @@ class FakeSolrClient:
     def get_json(self, path, params=None):
         return self.request("GET", path, params=params)
 
+    def get_text(self, path, params=None):
+        return self.request("GET", path, params=params)
+
 
 @pytest.fixture
 def fake_client(monkeypatch):

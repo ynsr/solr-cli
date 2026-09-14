@@ -132,6 +132,63 @@ class SolrClient:
         Retries on connect errors, timeouts, and 429/5xx with exponential
         backoff. Raises NetworkError / SolrHTTPError on final failure.
         """
+        response = self._send(
+            method,
+            path,
+            json_body=json_body,
+            data=data,
+            headers=headers,
+            params=params,
+            retries=retries,
+            retry_delay=retry_delay,
+            timeout=timeout,
+            log_response=log_response,
+        )
+        return self._handle_response(response, log_response=log_response)
+
+    def get_text(
+        self,
+        path: str,
+        params: dict[str, str] | None = None,
+        *,
+        retries: int | None = None,
+        retry_delay: float | None = None,
+        timeout: float | None = None,
+    ) -> str:
+        """GET a non-JSON resource (e.g. the XML managed-schema) as text."""
+        response = self._send(
+            "GET",
+            path,
+            params=params,
+            retries=retries,
+            retry_delay=retry_delay,
+            timeout=timeout,
+        )
+        body = response.text
+        self._log(f"<-- HTTP {response.status_code} {self._short(body)}")
+        if response.is_error:
+            raise SolrHTTPError(
+                response.status_code,
+                f"HTTP {response.status_code} from {response.request.url}: {self._short(body, 500)}",
+                body=body,
+            )
+        return body
+
+    def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: Any = None,
+        data: str | None = None,
+        headers: dict[str, str] | None = None,
+        params: dict[str, str] | None = None,
+        retries: int | None = None,
+        retry_delay: float | None = None,
+        timeout: float | None = None,
+        log_response: bool = True,
+    ) -> httpx.Response:
+        """Retry loop shared by request()/get_text(); returns the final response."""
         max_attempts = (retries if retries is not None else self.profile.retries) + 1
         delay = retry_delay if retry_delay is not None else self.profile.retry_delay
 
@@ -177,7 +234,7 @@ class SolrClient:
                 delay = min(delay * 2, 30.0)
                 continue
 
-            return self._handle_response(response, log_response=log_response)
+            return response
 
         raise NetworkError(f"request to {self.profile.url}{path} failed after {max_attempts} attempts: {last_error}")
 

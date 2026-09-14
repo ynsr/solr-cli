@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
-from xml.sax.saxutils import escape
+from xml.etree import ElementTree as ET
+from xml.sax.saxutils import escape, quoteattr
 
 __all__ = [
     "OpError",
@@ -18,6 +19,8 @@ __all__ = [
     "build_delete_xml",
     "build_atomic_update_body",
     "parse_csv_or_json",
+    "parse_schema_fields",
+    "field_to_xml",
     "shape_response",
 ]
 
@@ -150,6 +153,26 @@ def shape_response(raw: dict[str, Any]) -> dict[str, Any]:
         "start": resp.get("start", 0),
         "docs": resp.get("docs", []),
     }
+
+
+def parse_schema_fields(schema_xml: str) -> list[dict[str, str]]:
+    """Extract only the ``<field>`` elements of a Solr schema (managed-schema).
+
+    Returns a list of attribute dicts (name, type, stored, indexed, …) in
+    document order. ``dynamicField``, ``fieldType``, ``copyField`` etc. are
+    ignored — callers want the concrete fields only.
+    """
+    try:
+        root = ET.fromstring(schema_xml)
+    except ET.ParseError as exc:
+        raise OpError(f"schema XML parse failed: {exc}") from exc
+    return [dict(el.attrib) for el in root.iter("field")]
+
+
+def field_to_xml(attrs: dict[str, str]) -> str:
+    """Render one schema field's attributes back as a ``<field …/>`` element."""
+    inner = " ".join(f"{k}={quoteattr(v)}" for k, v in attrs.items())
+    return f"<field {inner}/>" if inner else "<field/>"
 
 
 def extract_facets(raw: dict[str, Any]) -> dict[str, Any]:

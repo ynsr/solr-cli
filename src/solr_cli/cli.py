@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Annotated, Any, List, Optional
@@ -22,7 +23,19 @@ from .config import Profile
 
 app = typer.Typer(
     name="solr-cli",
-    help="Multi-profile CLI for Apache Solr Cloud: query, facet, mutate, administer.",
+    help="""Multi-profile CLI for Apache Solr Cloud: query, facet, mutate, administer.
+
+    \b
+    Typical Projectx flow (orders = purchases/transfers, settlements = payouts):
+      solr-cli collections --profile prd
+      solr-cli schema orders --grep track --profile prd
+      solr-cli select orders -q 'label:PURCHASE AND state:FINISHED' -l 20 --profile prd
+      solr-cli facet orders --facet '{"byState":{"type":"terms","field":"state"}}' --profile prd
+      solr-cli update orders MNT-1146577586594709539 --set 'merchant_code=4pPDZ' --yes --profile prd
+
+    Destructive commands (update, delete-by-query) are --yes-gated with --dry-run.
+    Exit codes: 0 ok, 1 runtime, 2 usage/refusal, 3 network.
+    """,
     no_args_is_help=True,
     context_settings={"help_option_names": ["-h", "--help"]},
     pretty_exceptions_enable=False,
@@ -311,9 +324,22 @@ def select(
 ) -> None:
     """Query a collection (POST /solr/<collection>/select, JSON Query API).
 
-    Example:
+    \b
+    Real Projectx examples:
+      # Finished purchases for one merchant, newest first
       solr-cli select orders -q 'label:PURCHASE AND state:FINISHED' \\
-        -f id,amount,verified_at -s 'verified_at desc' -l 20
+        --filter 'merchant_code:4pPDZ' -f id,amount,created_at \\
+        -s 'created_at desc' -l 20 --profile prd
+
+      # A specific purchase by its track id (find the exact field via: schema --grep)
+      solr-cli select orders -q 'channel_manager_numeric_track_id:"123456789"' \\
+        -f id,label,state,amount --profile prd
+
+      # Count only — blast radius before any mutation
+      solr-cli select settlements -q 'state:PENDING' -l 0 --profile prd
+
+      # Page through everything, 100 at a time
+      solr-cli select orders -q '*:*' -f id -l 100 --offset 100 --profile prd
     """
     profile = _resolve(profile_name)
     coll = _collection(profile, collection)
@@ -370,7 +396,10 @@ def doc(
 ) -> None:
     """Fetch one document by id.
 
-    Example: solr-cli doc orders PPG-1017452354136735771
+    \b
+    Real Projectx examples:
+      solr-cli doc orders PPG-1017452354136735771 --profile prd
+      solr-cli doc settlements MNT-1146577586594709539 --profile prd
     """
     profile = _resolve(profile_name)
     coll = _collection(profile, collection)
@@ -411,9 +440,19 @@ def facet(
 ) -> None:
     """Run a JSON facet aggregation (always sends limit=0).
 
-    Example:
+    \b
+    Real Projectx examples:
+      # Purchases per label for one merchant
       solr-cli facet orders --facet '{"byLabel":{"type":"terms","field":"label"}}' \\
-        -q 'merchant_account_identifier:jm_1MpJK'
+        -q 'merchant_code:4pPDZ' --profile prd
+
+      # Purchase states in a date window (buckets under facets.byState.buckets)
+      solr-cli facet orders --facet '{"byState":{"type":"terms","field":"state"}}' \\
+        -q 'label:PURCHASE AND created_at:[2026-08-01T00:00:00Z TO *]' --profile prd
+
+      # Volume per PSP
+      solr-cli facet orders --facet '{"byPsp":{"type":"terms","field":"psp"}}' \\
+        -q 'label:PURCHASE AND state:FINISHED' --profile prd
     """
     profile = _resolve(profile_name)
     coll = _collection(profile, collection)
@@ -469,8 +508,20 @@ def update(
 ) -> None:
     """Atomic update of one document's fields.
 
-    Example:
-      solr-cli update orders MNT-1146577586594709539 --set 'merchant_code=4pPDZ' --yes
+    \b
+    Real Projectx examples:
+      # Fix a merchant code on one purchase
+      solr-cli update orders MNT-1146577586594709539 --set 'merchant_code=4pPDZ' --yes --profile prd
+
+      # Several fields at once (values parse as JSON; quote strings)
+      solr-cli update orders MNT-1146577586594709539 \\
+        --set 'state=CANCELED' --set 'cancel_reason="duplicate"' --yes --profile prd
+
+      # Bulk reindex-friendly: defer the commit instead of one per op
+      solr-cli update orders MNT-1146577586594709539 --set 'state=CANCELED' \\
+        --yes --no-commit --profile prd
+
+    Preview the exact payload first with --dry-run (no request sent).
     """
     profile = _resolve(profile_name)
     coll = _collection(profile, collection)
@@ -531,9 +582,24 @@ def delete_by_query(
 
     DANGEROUS: double-check with --dry-run first. Refuses '*:*'.
 
-    Example:
-      solr-cli delete-by-query orders 'label:TRANSFER_IN' --dry-run
-      solr-cli delete-by-query orders 'label:TRANSFER_IN' --yes
+    \b
+    Real Projectx examples — always count first, then dry-run, then fire:
+      # 1. How many docs would this hit?
+      solr-cli select orders -q 'label:TRANSFER_IN AND state:CANCELED' -l 0 --profile prd
+
+      # 2. Preview the exact XML (nothing sent)
+      solr-cli delete-by-query orders 'label:TRANSFER_IN AND state:CANCELED' --dry-run --profile prd
+
+      # 3. Execute
+      solr-cli delete-by-query orders 'label:TRANSFER_IN AND state:CANCELED' --yes --profile prd
+
+      # A time-scoped cleanup on settlements
+      solr-cli delete-by-query settlements \\
+        'label:SETTLEMENT AND created_at:[2025-01-01T00:00:00Z TO 2025-02-01T00:00:00Z]' \\
+        --yes --profile prd
+
+    A bare term like label:PURCHASE matches every purchase EVER made — always
+    add state/time/id scope.
     """
     profile = _resolve(profile_name)
     coll = _collection(profile, collection)
@@ -594,9 +660,18 @@ def raw(
     Escape hatch for anything the typed commands don't cover. Prints the
     parsed JSON response; on non-JSON responses the raw text is printed.
 
-    Example:
-      echo '{"add":{"doc":{"id":"X1","label":"PURCHASE"},"commitWithin":1000}}' \\
-        | solr-cli raw -X POST /solr/orders/update --data-file - --param commit=true
+    \b
+    Real Projectx examples:
+      # Index a new purchase doc
+      echo '{"add":{"doc":{"id":"PPG-TEST-1","label":"PURCHASE","state":"NEW","amount":1000},"commitWithin":1000}}' \\
+        | solr-cli raw -X POST /solr/orders/update --data-file - --param commit=true --profile prd
+
+      # Peek at the raw schema API (the schema command wraps the common case)
+      solr-cli raw -X GET /solr/orders/admin/file \\
+        --param file=managed-schema --param contentType=application/xml --profile prd
+
+      # Luke / schema introspection
+      solr-cli raw -X GET /solr/orders/schema/fields --profile prd
     """
     profile = _resolve(profile_name)
     if not path.startswith("/"):
@@ -658,7 +733,10 @@ def collections(
 ) -> None:
     """List collections on the server (Solr Cloud LISTCOLLECTIONS API).
 
-    Example: solr-cli collections --profile prod
+    \b
+    Real Projectx examples:
+      solr-cli collections --profile prd            # orders, settlements
+      solr-cli collections --raw --profile prd      # full API response
     """
     profile = _resolve(profile_name)
 
@@ -670,6 +748,73 @@ def collections(
             names = raw.get("collections", [])
             for name in names:
                 print(name)
+
+    _run(lambda: do(SolrClient(profile)))
+
+
+@app.command("schema")
+def schema(
+    collection: str = typer.Argument(..., help="Collection/core whose schema to fetch."),
+    fmt: str = typer.Option("json", "--format", "-F", help="Output format: json | xml."),
+    grep: Optional[str] = typer.Option(None, "--grep", "-g", help="Case-insensitive substring or /regex/ filter on field names."),
+    profile_name: Optional[str] = typer.Option(None, "--profile", "-p", envvar="SOLR_PROFILE", help="Profile to use."),
+    timeout: Optional[float] = typer.Option(None, "--timeout", help="Per-request timeout in seconds."),
+    retries: Optional[int] = typer.Option(None, "--retries", min=0, help="Retries on 5xx/429/timeouts."),
+    retry_delay: Optional[float] = typer.Option(None, "--retry-delay", help="Initial backoff seconds (doubles per retry)."),
+) -> None:
+    """Fetch the LIVE schema from the server and print its <field> elements only.
+
+    Reads /solr/<collection>/admin/file?file=managed-schema from the server —
+    never a local file — so the output is always the deployed truth. Only
+    concrete <field> elements are returned: no dynamicField, fieldType,
+    copyField, or anything else.
+
+    Output shape (json): an array of field objects, e.g.
+      [{"name": "id", "type": "string", "indexed": "true", "stored": "true"}, ...]
+
+    Examples:
+      # All fields of the orders collection as JSON
+      solr-cli schema orders --profile prd
+
+      # As raw <field .../> XML lines (schema-file style)
+      solr-cli schema orders -F xml --profile prd
+
+      # Find the right field name before writing a query
+      solr-cli schema orders --grep track_id --profile prd
+
+      # Pipe into jq for just names+types
+      solr-cli schema orders --profile prd | jq '.[] | {name, type}'
+    """
+    profile = _resolve(profile_name)
+    coll = _collection(profile, collection)
+    fmt_l = fmt.lower()
+    if fmt_l not in {"json", "xml"}:
+        _fail(f"--format must be 'json' or 'xml' (got {fmt!r})", EXIT_USAGE)
+
+    def do(client: SolrClient) -> None:
+        xml_text = client.get_text(
+            f"/solr/{coll}/admin/file",
+            params={"file": "managed-schema", "contentType": "application/xml; charset=utf-8"},
+            retries=retries,
+            retry_delay=retry_delay,
+            timeout=timeout,
+        )
+        fields = ops.parse_schema_fields(xml_text)
+        if grep:
+            g = grep.strip()
+            if g.startswith("/") and g.endswith("/") and len(g) > 2:
+                pattern = re.compile(g[1:-1], re.IGNORECASE)
+                fields = [f for f in fields if pattern.search(f.get("name", ""))]
+            else:
+                needle = g.lower()
+                fields = [f for f in fields if needle in f.get("name", "").lower()]
+        if fmt_l == "xml":
+            print("<schema>")
+            for f in fields:
+                print(f"  {ops.field_to_xml(f)}")
+            print("</schema>")
+        else:
+            _echo_json(fields)
 
     _run(lambda: do(SolrClient(profile)))
 
