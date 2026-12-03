@@ -251,34 +251,33 @@ def _param_label(p: click.Parameter) -> str:
 
 def _render_block(name: str, meta: HelpMeta | None, fallback: str) -> list[str]:
     summary = meta.summary if meta else ((fallback.splitlines() or [""])[0])
-    lines = [f"  {name}", f"    Summary:     {summary}"]
-    if meta:
-        lines.extend([
-            f"    Safety:      {' '.join(f'[{s}]' for s in meta.safety)}",
-            f"    Required:    {meta.required}",
-            f"    Key flags:   {meta.key_flags}",
-            f"    Constraints: {meta.constraints}",
-        ])
-        if meta.examples:
-            lines.append("    Examples:")
-            lines.extend(f"      {ex}" for ex in meta.examples)
+    if not meta:
+        return [f"  {name} — {summary}"]
+    lines = [f"  {name} [{', '.join(meta.safety)}] — {summary}"]
+    parts: list[str] = []
+    if meta.required and meta.required != "none":
+        parts.append(f"req: {meta.required}")
+    if meta.key_flags and meta.key_flags != "none":
+        parts.append(f"flags: {meta.key_flags}")
+    if meta.constraints and meta.constraints != "none":
+        parts.append(f"note: {meta.constraints}")
+    if parts:
+        lines.append(f"    {' | '.join(parts)}")
+    if meta.examples:
+        lines.append(f"    ex: {' ; '.join(meta.examples)}")
     return lines
 
 
 def format_root_full(group: typer.core.TyperGroup, ctx: click.Context) -> str:
     prog = ctx.info_name or "solr-cli"
     out = [
-        "NAME",
-        "  solr-cli — Multi-profile CLI for Apache Solr Cloud: query, facet, mutate, administer.",
+        "NAME: solr-cli — Multi-profile CLI for Apache Solr Cloud: query, facet, mutate, administer.",
+        f"USAGE: {prog} [OPTIONS] COMMAND [ARGS]...  (global: --version, -h/--help, --help-full, --help-compact)",
         "",
-        "USAGE",
-        f"  {prog} [OPTIONS] COMMAND [ARGS]...",
-        "  Global options: --version, -h/--help, --help-full, --help-compact",
-        "",
-        "WORKFLOWS (COMMON USER STORIES)",
+        "WORKFLOWS",
     ]
     for idx, (title, chain) in enumerate(WORKFLOWS, 1):
-        out.extend([f"  {idx}. {title}:", f"     {chain}"])
+        out.append(f"  {idx}. {title}: {chain}")
     by_panel: dict[str, list[tuple[str, click.Command]]] = {p: [] for p in PANEL_ORDER}
     other: list[tuple[str, click.Command]] = []
     for name in group.list_commands(ctx):
@@ -298,10 +297,12 @@ def format_root_full(group: typer.core.TyperGroup, ctx: click.Context) -> str:
             if isinstance(sub, typer.core.TyperGroup):
                 gmeta = GROUP_META.get(name)
                 summary = gmeta.summary if gmeta else ((sub.help or "").splitlines() or [""])[0]
-                out.extend([f"  {name} (group)", f"    Summary:     {summary}", f"    Details:     {prog} {name} --help-full"])
+                out.append(f"  {name} (group) — {summary}  (details: {prog} {name} --help-full)")
+                if gmeta and gmeta.workflow:
+                    out.append(f"    flow: {gmeta.workflow}")
             else:
                 out.extend(_render_block(name, HELP_META.get(name), sub.help or ""))
-            out.append("")
+        out.append("")
     out.append("CONTRACT & GOTCHAS")
     out.extend(f"  {k:<14} {v}" for k, v in CONTRACT_GOTCHAS)
     return "\n".join(out).rstrip() + "\n"
@@ -310,17 +311,16 @@ def format_root_full(group: typer.core.TyperGroup, ctx: click.Context) -> str:
 def format_group_full(group: typer.core.TyperGroup, ctx: click.Context, path: str) -> str:
     gmeta = GROUP_META.get(path)
     summary = gmeta.summary if gmeta else ((group.help or "").splitlines() or [""])[0]
-    out = ["NAME", f"  {ctx.command_path} — {summary}", "", "USAGE", f"  {ctx.command_path} SUBCOMMAND [ARGS]..."]
+    usage = f"USAGE: {ctx.command_path} SUBCOMMAND [ARGS]..."
     if gmeta and gmeta.workflow:
-        out.extend(["", "WORKFLOW", f"  {gmeta.workflow}"])
-    out.extend(["", "SUBCOMMANDS"])
+        usage += f" | WORKFLOW: {gmeta.workflow}"
+    out = [f"NAME: {ctx.command_path} — {summary}", usage, "", "SUBCOMMANDS"]
     for name in group.list_commands(ctx):
         sub = group.get_command(ctx, name)
         if sub is not None and not sub.hidden:
             full = f"{path} {name}".strip()
             out.extend(_render_block(full, HELP_META.get(full), sub.help or ""))
-            out.append("")
-    out.extend(["EXIT CODES", "  0=ok | 1=runtime | 2=usage/refusal | 3=network/timeout"])
+    out.extend(["", "EXIT CODES: 0=ok | 1=runtime | 2=usage/refusal | 3=network/timeout"])
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -328,9 +328,12 @@ def format_leaf_full(cmd: click.Command, ctx: click.Context, path: str) -> str:
     meta = HELP_META.get(path)
     summary = meta.summary if meta else ((cmd.help or "").splitlines() or [""])[0]
     arg_str = " ".join(_param_label(p) for p in cmd.params if _is_argument(p))
-    out = ["NAME", f"  {ctx.command_path} — {summary}", "", "USAGE", f"  {ctx.command_path} [OPTIONS]" + (f" {arg_str}" if arg_str else "")]
+    out = [
+        f"NAME: {ctx.command_path} — {summary}",
+        f"USAGE: {ctx.command_path} [OPTIONS]" + (f" {arg_str}" if arg_str else ""),
+    ]
     if meta:
-        out.extend(["", f"SAFETY:      {' '.join(f'[{s}]' for s in meta.safety)}", f"CONSTRAINTS: {meta.constraints}"])
+        out.append(f"SAFETY: [{', '.join(meta.safety)}] | CONSTRAINTS: {meta.constraints}")
     args_list = [p for p in cmd.params if _is_argument(p)]
     opts_list = [p for p in cmd.params if not _is_argument(p) and not getattr(p, "hidden", False)]
     if args_list:
@@ -344,8 +347,8 @@ def format_leaf_full(cmd: click.Command, ctx: click.Context, path: str) -> str:
             req = "required" if p.required else (f"default={p.default}" if p.default is not None and p.default is not False else "optional")
             out.append(f"  {_param_label(p):<30} [{req}] {getattr(p, 'help', '') or ''}")
     if meta and meta.examples:
-        out.extend(["", "EXAMPLES", *(f"  {ex}" for ex in meta.examples)])
-    out.extend(["", "EXIT CODES", "  0=ok | 1=runtime | 2=usage/refusal | 3=network/timeout"])
+        out.extend(["", f"EXAMPLES: {' ; '.join(meta.examples)}"])
+    out.append("EXIT CODES: 0=ok | 1=runtime | 2=usage/refusal | 3=network/timeout")
     return "\n".join(out).rstrip() + "\n"
 
 

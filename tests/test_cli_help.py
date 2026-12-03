@@ -36,10 +36,11 @@ def test_root_full_strict_sections_and_skill_gotchas():
     runner = CliRunner()
     res = runner.invoke(app, ["--help-full"])
     assert res.exit_code == 0
-    markers = ["NAME\n", "\nUSAGE\n", "\nWORKFLOWS (COMMON USER STORIES)\n", "\nCOMMANDS\n", "\nCONTRACT & GOTCHAS\n", "Exit codes:"]
+    assert len(res.output.splitlines()) <= 65
+    markers = ["NAME:", "USAGE:", "WORKFLOWS", "COMMANDS", "CONTRACT & GOTCHAS", "Exit codes:"]
     pos = [res.output.index(m) for m in markers]
     assert pos == sorted(pos)
-    for field in ("Summary:", "Safety:", "Required:", "Key flags:", "Constraints:", "Examples:"):
+    for field in ("req:", "flags:", "note:", "ex:"):
         assert field in res.output
     assert "SOLR_AUTH_COOKIE" in res.output
     assert "facets" in res.output
