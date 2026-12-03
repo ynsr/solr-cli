@@ -19,11 +19,13 @@ from typing import Annotated, Any, List, Optional
 import typer
 
 from . import __version__, config as cfg, ops
+from .cli_help import RichHelpGroup
 from .client import NetworkError, SolrClient, SolrHTTPError
 from .config import Profile
 
 app = typer.Typer(
     name="solr-cli",
+    cls=RichHelpGroup,
     help="""Multi-profile CLI for Apache Solr Cloud: query, facet, mutate, administer.
 
     \b
