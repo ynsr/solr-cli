@@ -20,6 +20,7 @@ ALLOWED_SAFETY_TAGS = frozenset({
 
 _DIRECT_HELP_FLAGS = {"--help-full": "full", "--help-compact": "compact"}
 _MODIFIER_FLAGS = {"--full": "full", "--compact": "compact", "--concise": "compact"}
+_ROOT_GLOBAL_OPTS = frozenset({"-h", "--help", "--help-full", "--help-compact", "--version"})
 
 
 @dataclass(frozen=True)
@@ -82,7 +83,7 @@ HELP_META: dict[str, HelpMeta] = {
         summary="List collections on the active Solr cluster.",
         panel="Query & Schema",
         safety=("read-only",),
-        key_flags="--profile",
+        key_flags="--raw, --profile",
         constraints="Uses active profile.",
         examples=("solr-cli collections --profile prod",),
     ),
@@ -99,8 +100,8 @@ HELP_META: dict[str, HelpMeta] = {
         summary="Query Solr documents via JSON Query API.",
         panel="Query & Schema",
         safety=("read-only",),
-        required="<collection>",
-        key_flags="-q <lucene>, -f/--fields, -l/--limit, --sort, --set-x <KEY=JSON>, --profile",
+        required="<collection> -q <lucene>",
+        key_flags="-fq/--filter, -f/--fields, -l/--limit, -o/--offset, --sort, --facet, --rows-zero, --set-x <KEY=JSON>, --raw, --profile",
         constraints="Multi-word Lucene values need quotes; --set-x takes valid JSON values.",
         examples=(
             "solr-cli select orders -q 'label:PURCHASE AND state:FINISHED' -f id,amount -l 20 --profile prod",
@@ -112,7 +113,7 @@ HELP_META: dict[str, HelpMeta] = {
         panel="Query & Schema",
         safety=("read-only",),
         required="<collection> <id>",
-        key_flags="--profile",
+        key_flags="--raw, --profile",
         constraints="Direct lookup by uniqueKey.",
         examples=("solr-cli doc orders DOC-123 --profile prod",),
     ),
@@ -121,7 +122,7 @@ HELP_META: dict[str, HelpMeta] = {
         panel="Query & Schema",
         safety=("read-only",),
         required="<collection> --facet <json>",
-        key_flags="-q <lucene>, --facet, --profile",
+        key_flags="-q <lucene>, -fq/--filter, --sort, --profile",
         constraints="Always sends limit=0; response contains `facets` (not `response`).",
         examples=("solr-cli facet orders --facet '{\"byLabel\":{\"type\":\"terms\",\"field\":\"label\"}}' --profile prod",),
     ),
@@ -142,7 +143,7 @@ HELP_META: dict[str, HelpMeta] = {
         panel="Mutations & Raw",
         safety=("destructive", "mutates-remote"),
         required="<collection> <query>",
-        key_flags="--dry-run, --yes, --no-commit, --commit-within, --profile",
+        key_flags="--dry-run, --yes, --no-commit, --profile",
         constraints="Kills by query scope (prefer id: scope); refuses without --yes (exit 2); always --dry-run first.",
         examples=("solr-cli delete-by-query orders 'id:DOC-123' --dry-run --profile prod",),
     ),
@@ -151,7 +152,7 @@ HELP_META: dict[str, HelpMeta] = {
         panel="Mutations & Raw",
         safety=("mutates-remote",),
         required="<path>",
-        key_flags="-X/--method, -d/--data, --data-file, --param k=v, --profile",
+        key_flags="-X/--method, -d/--data, --data-file, -H/--header, --param k=v, --profile",
         constraints="Path is relative to Solr base URL; profile auth and headers applied automatically.",
         examples=("solr-cli raw -X POST /solr/orders/update --data-file payload.json --param commit=true --profile prod",),
     ),
@@ -160,7 +161,7 @@ HELP_META: dict[str, HelpMeta] = {
         panel="Profiles",
         safety=("mutates-local",),
         required="<name> --url <url>",
-        key_flags="--collection, --default, --auth-cookie, --no-verify-tls, --no-donotintercept",
+        key_flags="--collection, --default, --auth-cookie, --cookie-name, --basic, --no-verify-tls, --no-donotintercept",
         constraints="--auth-cookie reads stdin non-interactively; SOLR_AUTH_COOKIE env is NOT read here.",
         examples=("printf '%s\\n' \"$SOLR_AUTH_COOKIE\" | solr-cli profile create prod --url https://solr.example.com --collection orders --default --auth-cookie",),
     ),
@@ -169,7 +170,7 @@ HELP_META: dict[str, HelpMeta] = {
         panel="Profiles",
         safety=("mutates-local",),
         required="<name>",
-        key_flags="--url, --collection, --auth-cookie, --no-verify-tls, --no-donotintercept",
+        key_flags="--url, --collection, --default, --auth-cookie, --cookie-name, --basic, --no-verify-tls, --no-donotintercept",
         constraints="Only supplied fields are updated.",
         examples=("printf '%s\\n' \"$SOLR_AUTH_COOKIE\" | solr-cli profile set prod --auth-cookie",),
     ),
@@ -198,6 +199,7 @@ HELP_META: dict[str, HelpMeta] = {
         panel="Profiles",
         safety=("destructive", "mutates-local"),
         required="<name>",
+        key_flags="--yes",
         examples=("solr-cli profile remove staging",),
     ),
 }
@@ -268,6 +270,15 @@ def _render_block(name: str, meta: HelpMeta | None, fallback: str) -> list[str]:
     return lines
 
 
+def _render_group_stub(label: str, full_path: str, sub: typer.core.TyperGroup, prog: str) -> list[str]:
+    gmeta = GROUP_META.get(full_path)
+    summary = gmeta.summary if gmeta else ((sub.help or "").splitlines() or [""])[0]
+    lines = [f"  {label} (group) — {summary}  (details: {prog} {full_path} --help-full)"]
+    if gmeta and gmeta.workflow:
+        lines.append(f"    flow: {gmeta.workflow}")
+    return lines
+
+
 def format_root_full(group: typer.core.TyperGroup, ctx: click.Context) -> str:
     prog = ctx.info_name or "solr-cli"
     out = [
@@ -295,11 +306,7 @@ def format_root_full(group: typer.core.TyperGroup, ctx: click.Context) -> str:
         out.append(f"  [{panel}]")
         for name, sub in items:
             if isinstance(sub, typer.core.TyperGroup):
-                gmeta = GROUP_META.get(name)
-                summary = gmeta.summary if gmeta else ((sub.help or "").splitlines() or [""])[0]
-                out.append(f"  {name} (group) — {summary}  (details: {prog} {name} --help-full)")
-                if gmeta and gmeta.workflow:
-                    out.append(f"    flow: {gmeta.workflow}")
+                out.extend(_render_group_stub(name, name, sub, prog))
             else:
                 out.extend(_render_block(name, HELP_META.get(name), sub.help or ""))
         out.append("")
@@ -311,6 +318,7 @@ def format_root_full(group: typer.core.TyperGroup, ctx: click.Context) -> str:
 def format_group_full(group: typer.core.TyperGroup, ctx: click.Context, path: str) -> str:
     gmeta = GROUP_META.get(path)
     summary = gmeta.summary if gmeta else ((group.help or "").splitlines() or [""])[0]
+    prog = ctx.find_root().info_name or "solr-cli"
     usage = f"USAGE: {ctx.command_path} SUBCOMMAND [ARGS]..."
     if gmeta and gmeta.workflow:
         usage += f" | WORKFLOW: {gmeta.workflow}"
@@ -319,8 +327,10 @@ def format_group_full(group: typer.core.TyperGroup, ctx: click.Context, path: st
         sub = group.get_command(ctx, name)
         if sub is not None and not sub.hidden:
             full = f"{path} {name}".strip()
-            out.extend(_render_block(full, HELP_META.get(full), sub.help or ""))
-    out.extend(["", "EXIT CODES: 0=ok | 1=runtime | 2=usage/refusal | 3=network/timeout"])
+            if isinstance(sub, typer.core.TyperGroup):
+                out.extend(_render_group_stub(full, full, sub, prog))
+            else:
+                out.extend(_render_block(full, HELP_META.get(full), sub.help or ""))
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -333,9 +343,18 @@ def format_leaf_full(cmd: click.Command, ctx: click.Context, path: str) -> str:
         f"USAGE: {ctx.command_path} [OPTIONS]" + (f" {arg_str}" if arg_str else ""),
     ]
     if meta:
-        out.append(f"SAFETY: [{', '.join(meta.safety)}] | CONSTRAINTS: {meta.constraints}")
+        safety_line = f"SAFETY: [{', '.join(meta.safety)}]"
+        if meta.constraints and meta.constraints != "none":
+            safety_line += f" | CONSTRAINTS: {meta.constraints}"
+        out.append(safety_line)
     args_list = [p for p in cmd.params if _is_argument(p)]
-    opts_list = [p for p in cmd.params if not _is_argument(p) and not getattr(p, "hidden", False)]
+    opts_list = [
+        p
+        for p in cmd.params
+        if not _is_argument(p)
+        and not getattr(p, "hidden", False)
+        and not (set(p.opts) & _ROOT_GLOBAL_OPTS)
+    ]
     if args_list:
         out.extend(["", "ARGUMENTS"])
         for p in args_list:
@@ -348,7 +367,6 @@ def format_leaf_full(cmd: click.Command, ctx: click.Context, path: str) -> str:
             out.append(f"  {_param_label(p):<30} [{req}] {getattr(p, 'help', '') or ''}")
     if meta and meta.examples:
         out.extend(["", f"EXAMPLES: {' ; '.join(meta.examples)}"])
-    out.append("EXIT CODES: 0=ok | 1=runtime | 2=usage/refusal | 3=network/timeout")
     return "\n".join(out).rstrip() + "\n"
 
 
