@@ -38,3 +38,8 @@ All tests pass offline — HTTP is mocked with httpx.MockTransport. Never write 
 - Destructive ops (delete-by-query, update) require `--yes` non-interactively; `--dry-run` prints the exact request that would be sent. A missing `--yes` exits with the usage code (2), not 1.
 - Exit codes: 0 success · 1 general/runtime error · 2 usage error (incl. refusing destructive op without `--yes`) · 3 network/timeout.
 - No credentials in code or tests; profile files hold them locally under the user's config dir only.
+
+## AI Rules Architecture
+- `.agents/rules/` is a flat directory of relative symlinks pointing to nested `AGENTS.md` files as single sources of truth (no duplicated rule content).
+- Nested `AGENTS.md` files include `trigger: glob` and `globs:` YAML frontmatter so Antigravity scopes them automatically when symlinked — do not remove this frontmatter.
+- Every nested `AGENTS.md` (except root index and `vendored/`) needs a matching `.agents/rules/` symlink, `trigger: glob` + `globs:` frontmatter, and ≤12,000 chars per file including root — enforced by `tests/test_ai_rules.py`.
