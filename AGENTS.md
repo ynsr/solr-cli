@@ -40,11 +40,12 @@ All tests pass offline — HTTP is mocked with httpx.MockTransport. Never write 
 - No credentials in code or tests; profile files hold them locally under the user's config dir only.
 
 ## CLI Help Contract
-- `-h` / `--help` is TTY-aware: non-TTY → plain-text `full` man-page (`--help-full`); TTY → `compact` (`--help-compact` / `--help --compact`). Override with `SOLR_CLI_HELP=full|compact`.
-- Root `full` section order: `NAME:` + `USAGE:` (with global flags) → `WORKFLOWS` → `COMMANDS` (2–3 line dense blocks: `<cmd> [<safety>] — <summary>`, `req:/flags:/note:`, `ex:`, plus 2-line `(group)` stubs) → `CONTRACT & GOTCHAS` (`Exit codes:` once at root).
+- `-h` / `--help` is TTY-aware: non-TTY → plain-text `full` man-page (`--help-full`); TTY → `compact` (`--help-compact` / `--help --compact`); machine-readable JSON via `--help-json`. Override with `SOLR_CLI_HELP=full|compact|json`.
+- Root `full` section order: `NAME:` + `USAGE:` (with global flags) → `WORKFLOWS` → `COMMANDS` (2–3 line dense blocks: `<cmd> [<safety>] — <summary>`, `req:/flags:/note:`, `ex:`, plus 2-line `(group)` stubs) → `CONTRACT & GOTCHAS` (`Exit codes:` once at root with inline recovery hints).
 - Group `full` section order (root-deduped): `NAME:` + `USAGE:` → `SUBCOMMANDS` (2–3 line dense blocks + recursive 2-line `(group)` stubs; no duplicated `EXIT CODES:`).
-- Leaf `full` section order (root-deduped): `NAME:` + `USAGE:` → `SAFETY:` (with `| CONSTRAINTS:` only when non-empty and not `"none"`) → `ARGUMENTS`/`OPTIONS` (root global options & `-h/--help` filtered out) → `EXAMPLES:` (no duplicated `EXIT CODES:`).
-- Any change adding/modifying commands, flags, workflows, or constraints MUST update `src/solr_cli/cli_help.py` (`HELP_META`/`GROUP_META`) with sanitized examples and pass the recursive Click-tree walk in `tests/test_cli_help.py` (`uv run pytest -q`).
+- Leaf `full` section order (root-deduped): `NAME:` + `USAGE:` → `SAFETY:` (valid tags incl. `idempotent` mutually exclusive with `read-only`; `| CONSTRAINTS:` only when non-empty and not `"none"`) → `OUTPUT:` (for data-returning leaves) → `ENV: ... (precedence: flag > env > profile > default)` → `ARGUMENTS`/`OPTIONS` (root global options, `-h/--help`, and `--help-json` filtered out) → `EXAMPLES:` (no duplicated `EXIT CODES:`).
+- Size budgets: root `<=120` lines / `<=12000` chars; group `<=80` lines / `<=6500` chars; leaf `<=55` lines / `<=4500` chars.
+- Any change adding/modifying commands, flags, workflows, or constraints MUST update `src/solr_cli/cli_help.py` (`HELP_META`/`GROUP_META`) with sanitized examples and pass the recursive Click-tree & `--help-json` tests in `tests/test_cli_help.py` (`uv run pytest -q`).
 
 ## AI Rules Architecture
 - `.agents/rules/` is a flat directory of relative symlinks pointing to nested `AGENTS.md` files as single sources of truth (no duplicated rule content).
