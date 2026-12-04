@@ -143,7 +143,7 @@ HELP_META: dict[str, HelpMeta] = {
     "update": HelpMeta(
         summary="Atomic field update on one document by ID.",
         panel="Mutations & Raw",
-        safety=("destructive", "mutates-remote"),
+        safety=("destructive", "mutates-remote", "idempotent"),
         required="<collection> <id> --set <field=val>",
         key_flags="--dry-run, --yes, --no-commit, --commit-within, --profile",
         constraints="Refuses without --yes (exit 2); always preview with --dry-run first.",
