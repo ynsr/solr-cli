@@ -172,3 +172,31 @@ def test_nested_group_renders_recursive_two_line_stub():
     assert res.exit_code == 0
     assert "outer inner (group) — Inner group.  (details: solr-cli outer inner --help-full)" in res.output
     assert "EXIT CODES:" not in res.output
+
+
+def test_one_block_per_command_no_merged_entries():
+    runner = CliRunner()
+    root_cmd = typer.main.get_command(app)
+    assert isinstance(root_cmd, typer.core.TyperGroup)
+    merged_re = re.compile(r"^  \S+(?: \S+)* / ", re.MULTILINE)
+
+    def _check_group(group: typer.core.TyperGroup, prefix: tuple[str, ...] = ()) -> None:
+        res = runner.invoke(app, [*prefix, "--help-full"])
+        assert res.exit_code == 0, res.output
+        if not prefix:
+            section = res.output.split("\nCOMMANDS\n", 1)[1].split("\nCONTRACT & GOTCHAS\n", 1)[0]
+        else:
+            section = res.output.split("\nSUBCOMMANDS\n", 1)[1]
+        assert not merged_re.search(section), f"merged entry found at {prefix or ('root',)}: {section}"
+
+        ctx = click.Context(group)
+        for name in group.list_commands(ctx):
+            sub = group.get_command(ctx, name)
+            if sub is None or sub.hidden:
+                continue
+            pat = re.compile(rf"^  (?:\S+ )*{re.escape(name)} [\[(—]", re.MULTILINE)
+            assert pat.search(section), f"missing individual block for {(*prefix, name)!r} in:\n{section}"
+            if isinstance(sub, typer.core.TyperGroup):
+                _check_group(sub, (*prefix, name))
+
+    _check_group(root_cmd)
